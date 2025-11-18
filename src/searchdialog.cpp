@@ -118,12 +118,10 @@ CSearchDialog::CSearchDialog(QWidget *parent) :
     ui->setupUi(this);
 
     regexpCheckBox = ui->checkBoxRegExp;
-    CheckBoxSearchtoList = ui->checkBoxFindAll;
     match = false;
     startLine = -1;
 
-    lineEdits = new QList<QLineEdit*>();
-    lineEdits->append(ui->lineEditSearch);
+    lineEdits.append(ui->lineEditSearch);
     table = nullptr;
 
     // at start we want to know if single step search or "fill search table mode" is active !
@@ -199,9 +197,9 @@ void CSearchDialog::setTimeRange(const QDateTime& min, const QDateTime& max) {
 
 bool CSearchDialog::needTimeRangeReset() const { return m_timeRangeResetNeeded; }
 
-bool SearchDialog::needTimeRangeReset() const { return m_timeRangeResetNeeded; }
+void CSearchDialog::appendLineEdit(QLineEdit *lineEdit){ lineEdits.append(lineEdit);}
 
-QString SearchDialog::getText() { return ui->lineEditSearch->text(); }
+QString CSearchDialog::getText() { return ui->lineEditSearch->text(); }
 
 void CSearchDialog::invalidateDecodeCache()
 {
