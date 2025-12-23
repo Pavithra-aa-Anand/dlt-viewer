@@ -34,8 +34,8 @@
 #include <QTableView>
 
 #include <atomic>
-#include <cstdint>
-#include <vector>
+#include <QCache>
+#include <QElapsedTimer>
 
 #include "searchtablemodel.h"
 #include "searchperformance.h"
