@@ -33,6 +33,23 @@
 #include <QSignalBlocker>
 #include <QColorDialog>
 #include <QAction>
+#include <QPointer>
+#include <QDebug>
+#include <QThread>
+#include <QThreadPool>
+#include <QThreadStorage>
+#include <QtConcurrent/QtConcurrent>
+
+#include <cstdint>
+#include <limits>
+#include <mutex>
+#include <utility>
+#if defined(_MSC_VER)
+#include <windows.h>
+#else
+#include <sys/time.h>
+#include <time.h>
+#endif
 
 namespace {
 
@@ -100,6 +117,9 @@ CSearchDialog::CSearchDialog(QWidget *parent) :
 {
     ui->setupUi(this);
 
+    connect(&m_findAllWatcher, &QFutureWatcher<std::vector<std::uint64_t>>::finished,
+            this, &CSearchDialog::onFindAllFinished);
+
     regexpCheckBox = ui->checkBoxRegExp;
     match = false;
     startLine = -1;
@@ -141,7 +161,7 @@ CSearchDialog::CSearchDialog(QWidget *parent) :
     });
 
     // OK button triggers find next
-    connect(this, &SearchDialog::accepted, this, &SearchDialog::findNextClicked);
+    connect(this, &CSearchDialog::accepted, this, &CSearchDialog::findNextClicked);
 
     fSilentMode = !QDltOptManager::getInstance()->issilentMode();
 
@@ -183,10 +203,9 @@ void CSearchDialog::setTimeRange(const QDateTime& min, const QDateTime& max) {
 
 bool CSearchDialog::needTimeRangeReset() const { return m_timeRangeResetNeeded; }
 
-bool SearchDialog::needTimeRangeReset() const { return m_timeRangeResetNeeded; }
-void SearchDialog::appendLineEdit(QLineEdit *lineEdit){ lineEdits.append(lineEdit);}
+void CSearchDialog::appendLineEdit(QLineEdit *lineEdit){ lineEdits.append(lineEdit);}
 
-QString SearchDialog::getText() { return ui->lineEditSearch->text(); }
+QString CSearchDialog::getText() { return ui->lineEditSearch->text(); }
 
 void CSearchDialog::invalidateDecodeCache()
 {
@@ -603,8 +622,10 @@ void CSearchDialog::setSearchColour(QLineEdit *lineEdit,int result)
 
 void CSearchDialog::focusRow(long int searchLine)
 {
+    if(!table)
+        return;
     CTableModel *model = qobject_cast<CTableModel *>(table->model());
-    if(!model || !table)
+    if(!model)
     {
         return;
     }
@@ -806,22 +827,7 @@ int CSearchDialog::find()
     return 0;
 }
 
-class ScopedTimer {
-public:
-    ScopedTimer() : m_start(std::chrono::high_resolution_clock::now()) {}
-
-    ~ScopedTimer() {
-        auto end = std::chrono::high_resolution_clock::now();
-        auto duration =
-            std::chrono::duration_cast<std::chrono::milliseconds>(end - m_start).count();
-        qDebug() << "Time for search: " << duration << " ms";
-    }
-
-private:
-    std::chrono::high_resolution_clock::time_point m_start;
-};
-
-void SearchDialog::findMessages(long int searchLine, long int searchBorder, QRegularExpression &searchTextRegExp)
+void CSearchDialog::findMessages(long int searchLine, long int searchBorder, QRegularExpression &searchTextRegExp)
 {
     QDltMsg msg;
     int ctr = 0;
@@ -1164,7 +1170,7 @@ void CSearchDialog::on_checkBoxRegExp_toggled(bool checked)
 }
 
 
-void SearchDialog::starttime(const QString& searchTerm)
+void CSearchDialog::starttime(const QString& searchTerm)
 {
     // Start high-precision performance measurement
     performanceMeasure.start(searchTerm);
@@ -1195,7 +1201,7 @@ long int temps;
 
 }
 
-void SearchDialog::stoptime(qint64 messagesProcessed)
+void CSearchDialog::stoptime(qint64 messagesProcessed)
 {
 long int temps;
 long int dtemps;

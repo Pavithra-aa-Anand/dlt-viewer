@@ -31,7 +31,6 @@ bool needsDecodedMessage(int column)
 }
 
 
-
 CSearchTableModel::CSearchTableModel(QObject *parent) :
     QAbstractTableModel(parent)
 {
