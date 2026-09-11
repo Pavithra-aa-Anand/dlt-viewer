@@ -2662,11 +2662,11 @@ void MainWindow::reloadLogFileFinishFilter()
     }
 
     // enable filter if requested
-    qfile.enableFilter(filtersEnabled);
+    qfile.enableFilter(dltIndexer->getEffectiveFilteringEnabled());
     qfile.enableSortByTime(false);
     {
         const bool sortByTimestampEnabled = QDltSettingsManager::getInstance()->value("startup/sortByTimestampEnabled", false).toBool();
-        qfile.enableSortByTimestamp(filtersEnabled && sortByTimestampEnabled);
+        qfile.enableSortByTimestamp(dltIndexer->getEffectiveFilteringEnabled() && sortByTimestampEnabled);
     }
 
     // updateIndex, if messages are received in between
@@ -8752,11 +8752,14 @@ void MainWindow::searchTableRenewed()
         ui->dockWidgetSearchIndex->show();
         ui->dockWidgetSearchIndex->setWindowTitle(hits);
     }
+<<<<<<< HEAD
     else
     {
         ui->dockWidgetSearchIndex->setWindowTitle("Search Results");
     }
     m_searchtableModel->modelChanged();
+=======
+>>>>>>> 6c8d0a8 (Improve filtering and search handling)
 }
 
 
