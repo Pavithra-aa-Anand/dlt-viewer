@@ -158,14 +158,14 @@ bool File::isComplete(){
 
 void File::setQFileIndexForPackage(QString packageNumber, int index){
     int i = packageNumber.toInt();
-    if(i < 1 || i > dltFileIndex.size())
+    if((i-1) <= dltFileIndex->length())
     {
         qDebug() << "ERROR in setQFileIndexForPackage: i" << i << "is out of range [1.." << dltFileIndex.size() << "] FileSerialNumber" << fileSerialNumber;
         return;
     }
     if(dltFileIndex[i-1] != -1)
     {
-        return; // duplicate package
+        qDebug() << "ERROR in setQFileIndexForPackage: i" << i << "is greater than dltFileIndex length" << dltFileIndex->length() << "FileSerialNumber" << fileSerialNumber;
     }
     dltFileIndex[i-1] = index;
     increaseReceivedPackages();
