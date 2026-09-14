@@ -84,8 +84,6 @@ DltFileIndexer::DltFileIndexer(QObject *parent) :
     filterIndexEnabled = false;
     filterIndexStart = 0;
     filterIndexEnd = 0;
-
-    messageStore.setFile(nullptr);
 }
 
 DltFileIndexer::DltFileIndexer(QDltFile *dltFile, QDltPluginManager *pluginManager, QDltDefaultFilter *defaultFilter, QMainWindow *parent) :
@@ -115,8 +113,6 @@ DltFileIndexer::DltFileIndexer(QDltFile *dltFile, QDltPluginManager *pluginManag
     filterIndexEnabled = false;
     filterIndexStart = 0;
     filterIndexEnd = 0;
-
-    messageStore.setFile(dltFile);
 }
 
 DltFileIndexer::~DltFileIndexer()
@@ -525,7 +521,20 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
                     silentMode
                 );
 
-        if(useIndexerThread)
+    qDebug() << "### Create filter index";
+    qDebug() << "Create filter index: Start";
+
+    /* init fileprogress */
+    unsigned int progressCounter = 1;
+    emit progress(0);
+
+    // Start reading messages
+    for(ix=start;ix<end;ix++)
+    {
+        if(!dltFile->getMsgNoCache(ix, msg, msgBuffer))
+            continue; // Skip broken messages
+
+        if(true == useIndexerThread)
         {
             indexerThread.start(); // thread starts reading its queue
         }
@@ -533,21 +542,10 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
         qDebug() << "### Create filter index";
         qDebug() << "Create filter index: Start";
 
-        /* init fileprogress */
-        unsigned int progressCounter = 1;
-        emit progress(0);
-
-        // Single-pass scan optimization: skip cache bookkeeping during full CFI traversal.
-        if(dltFile)
-            dltFile->setCacheSinglePassBypass(true);
-
-        // Start reading messages
-        for(ix=start;ix<end;ix++)
+        // stop if requested
+        if(stopFlag)
         {
-            if(!dltFile->getMsgNoCache(ix, msg, msgBuffer))
-                continue; // Skip broken messages
-
-            if(true == useIndexerThread)
+            if(useIndexerThread)
             {
                 QSharedPointer<QDltMsg> msgShared = QSharedPointer<QDltMsg>::create(msg);
                 indexerThread.enqueueMessage(msgShared, ix);
@@ -582,18 +580,14 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
                 return false;
             }
         }
-
-        if(dltFile)
-            dltFile->setCacheSinglePassBypass(false);
-
-        emit(progress(100));
-        qDebug() << "CFI:" << 100 << "%";
-        // destroy threads
-        if(true == useIndexerThread)
-        {
-            indexerThread.requestStop();
-            indexerThread.wait();
-        }
+    }
+    emit(progress(100));
+    qDebug() << "CFI:" << 100 << "%";
+    // destroy threads
+    if(true == useIndexerThread)
+    {
+        indexerThread.requestStop();
+        indexerThread.wait();
     }
 
     // update performance counter
@@ -810,10 +804,6 @@ void DltFileIndexer::computeMarkerCountsFromIndex(const QDltFilterList &filterLi
     const int total = indices.size();
     const int step = qMax(1, total / 200); // throttle UI updates
 
-    // Bypass the cache because each filtered message is accessed only once.
-    if(dltFile)
-        dltFile->setCacheSinglePassBypass(true);
-
     for(int i = 0; i < total; ++i)
     {
         if(markerCountCancelRequested.load(std::memory_order_relaxed))
@@ -840,9 +830,6 @@ void DltFileIndexer::computeMarkerCountsFromIndex(const QDltFilterList &filterLi
         if ((i % step) == 0 || i + 1 == total)
             emit markerCountProgressValue(i + 1);
     }
-
-    if(dltFile)
-        dltFile->setCacheSinglePassBypass(false);
 }
 
 bool DltFileIndexer::indexDefaultFilter()
@@ -1048,7 +1035,6 @@ void DltFileIndexer::run()
             if((mode != modeNone) && !indexFilter(filenames))
             {
                 // error
-                emit(runAborted());
                 return;
             }
         }
@@ -1071,7 +1057,6 @@ void DltFileIndexer::run()
         if(false == indexDefaultFilter())
         {
             // error
-            emit(runAborted());
             return;
         }
         emit(finishDefaultFilter());
