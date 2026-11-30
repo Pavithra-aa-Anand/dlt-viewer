@@ -117,6 +117,9 @@ CSearchDialog::CSearchDialog(QWidget *parent) :
 {
     ui->setupUi(this);
 
+    connect(&m_findAllWatcher, &QFutureWatcher<std::vector<std::uint64_t>>::finished,
+            this, &CSearchDialog::onFindAllFinished);
+
     regexpCheckBox = ui->checkBoxRegExp;
     match = false;
     startLine = -1;
@@ -158,7 +161,7 @@ CSearchDialog::CSearchDialog(QWidget *parent) :
     });
 
     // OK button triggers find next
-    connect(this, &SearchDialog::accepted, this, &SearchDialog::findNextClicked);
+    connect(this, &CSearchDialog::accepted, this, &CSearchDialog::findNextClicked);
 
     fSilentMode = !QDltOptManager::getInstance()->issilentMode();
 
@@ -422,9 +425,12 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
                 rows.push_back(row);
 
             auto loadMessage = [=, &workerReaders](int row) -> LoadedSearchMessage {
+                if (dlg && dlg->isSearchCancelled.load(std::memory_order_relaxed))
+                    return {(std::numeric_limits<std::uint64_t>::max)(), {}};
+
                 const int msgIndex = projection.globalIndexAt(row);
                 if (msgIndex < 0)
-                    return {std::numeric_limits<std::uint64_t>::max(), {}};
+                    return {(std::numeric_limits<std::uint64_t>::max)(), {}};
 
                 QFile *workerReader = workerReaders.localData();
                 if (!workerReader)
@@ -435,19 +441,19 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
 
                 const QByteArray messageBytes = filePtr->getMsg(msgIndex, *workerReader);
                 if (messageBytes.isEmpty())
-                    return {std::numeric_limits<std::uint64_t>::max(), {}};
+                    return {(std::numeric_limits<std::uint64_t>::max)(), {}};
 
                 QDltMsg message;
                 if (!message.setMsg(messageBytes, true, dltv2Support)
                     && (dltv2Support || !message.setMsg(messageBytes, true, true)))
-                    return {std::numeric_limits<std::uint64_t>::max(), {}};
+                    return {(std::numeric_limits<std::uint64_t>::max)(), {}};
                 message.setIndex(msgIndex);
                 return {static_cast<std::uint64_t>(msgIndex), std::move(message)};
             };
 
             auto appendLoaded = [](std::vector<LoadedSearchMessage> &result,
                                    const LoadedSearchMessage &loaded) {
-                if (loaded.index != std::numeric_limits<std::uint64_t>::max())
+                if (loaded.index != (std::numeric_limits<std::uint64_t>::max)())
                     result.push_back(loaded);
             };
 
@@ -470,7 +476,7 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
 
             if (dlg)
             {
-                const int progress = qMin(99, end * 99 / total);
+                const int progress = qMin(99, static_cast<int>(static_cast<qint64>(end) * 99 / total));
                 QMetaObject::invokeMethod(dlg, [dlg, progress]() {
                     if (dlg) dlg->reportProgress(progress);
                 }, Qt::QueuedConnection);
@@ -501,9 +507,18 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
 
 void CSearchDialog::onFindAllFinished()
 {
+    const bool cancelled = m_findAllWatcher.isCanceled() || isSearchCancelled.load(std::memory_order_relaxed);
     std::vector<std::uint64_t> matches;
     if (!m_findAllWatcher.isCanceled())
         matches = m_findAllWatcher.future().result();
+
+    if (cancelled)
+    {
+        emit refreshedSearchIndex();
+        emit searchProgressChanged(false);
+        match = m_searchtablemodel && m_searchtablemodel->rowCount(QModelIndex()) > 0;
+        return;
+    }
 
     // Replace whatever was shown incrementally with the authoritative, correctly-ordered result.
     if (m_searchtablemodel)
@@ -975,12 +990,7 @@ void CSearchDialog::findNextClicked()
             setSearchColour(lineEdits.at(i), result);
         return;
 #endif
-    int result = find();
-    for(int i=0; i<lineEdits.size();i++)
-    {
-       setSearchColour(lineEdits.at(i),result);
     }
-
     int result = find();
     for(int i=0; i<lineEdits.size();i++)
         setSearchColour(lineEdits.at(i),result);
@@ -1001,11 +1011,7 @@ void CSearchDialog::findPreviousClicked()
             setSearchColour(lineEdits.at(i), result);
         return;
 #endif
-    int result = find();
-    for(int i=0; i<lineEdits.size();i++){
-       setSearchColour(lineEdits.at(i),result);
     }
-
     int result = find();
     for(int i=0; i<lineEdits.size();i++)
         setSearchColour(lineEdits.at(i),result);

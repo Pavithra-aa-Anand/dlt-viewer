@@ -1975,7 +1975,7 @@ void MainWindow::rebuildMarkedRowCache()
         for(const auto &idx : selectedMarkerRows)
             marked.insert(static_cast<qint64>(idx));
 
-        const QVector<qint64> &viewIndices = qfile.getIndexFilterRef();
+        const QVector<qint64> viewIndices = qfile.getIndexFilter();
         const int limit = qMin(rowCount, viewIndices.size());
 
         markedRowsInView.reserve(marked.size());
@@ -2722,6 +2722,8 @@ void MainWindow::reloadLogFileFinishFilter()
 
 void MainWindow::onIndexerRunFinished()
 {
+    m_suppressPluginAutoload = false;
+
     if(!m_liveFilterRefreshInProgress)
     {
         return;
@@ -2881,7 +2883,9 @@ void MainWindow::reloadLogFile(bool update, bool multithreaded)
         }
     }
     //qfile.enableFilter(QDltSettingsManager::getInstance()->value("startup/filtersEnabled", true).toBool());
-    if(!liveFilterRefresh)
+    // A live refresh keeps the old filter active until finishFilter() swaps in the new one, but with
+    // filters disabled the indexer runs modeNone and never emits finishFilter(), so drop it here.
+    if(!liveFilterRefresh || dltIndexer->getMode() == DltFileIndexer::modeNone)
     {
         qfile.enableFilter(false);
     }
@@ -3039,16 +3043,6 @@ void MainWindow::on_action_menuFile_DLTFilesize_triggered()
         "Message Size (octets): %2\n"
         "Storage Size (octets): %3"
         ).arg(payloadSize).arg(messageSize).arg(storageSize);
-    if (totalPayloadSize == 0 && totalMessageSize == 0 && totalStorageSize == 0) {
-        QMessageBox::warning(this, "No Data", "Please open a DLT file first.");
-        return;
-    }
-      QString message = QString(
-        "Payload Size (octets) : %1 \n"
-        "Message Size (octets) : %2 \n"
-        "Storage Size (octets) : %3 "
-    ).arg(totalPayloadSize).arg(totalMessageSize).arg(totalStorageSize);
-
     QMessageBox::information(this, "DLT File Size Information", message);
 }
 
@@ -7556,7 +7550,7 @@ void MainWindow::filterDialogRead(FilterDialog &dlg,FilterItem* item)
 //findFiltered Lines is used for segregating the number of lines filtered per filter.
 //previousFilterMap is used for checking if the same color is used for the same filter.
 //If same color is used it will not be counted else, it will check the count again.
-void MainWindow::findFilteredLines()
+bool MainWindow::findFilteredLines()
 {
     filterCountMap.clear();
 
@@ -7595,12 +7589,24 @@ void MainWindow::findFilteredLines()
                 QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
             });
 
+        bool cancelledByUser = false;
+        QMetaObject::Connection c3 = connect(
+            &progress, &QProgressDialog::canceled,
+            this, [&](){
+                cancelledByUser = true;
+                dltIndexer->cancelMarkerCount();
+            });
+
         progress.show();
         dltIndexer->recomputeMarkerCounts(qfile.getFilterList(), indices);
+        const bool wasCancelled = cancelledByUser;
         progress.setValue(progress.maximum());
 
         disconnect(c1);
         disconnect(c2);
+        disconnect(c3);
+        if(wasCancelled)
+            return false;
         const QMap<QString, int> markerCounts = dltIndexer->getMarkerCounts();
 
         // Rebuild marker list from currently loaded filters (including .dlf loaded ones).
@@ -7621,6 +7627,7 @@ void MainWindow::findFilteredLines()
     }
 
     totalMessages = (ui->tableView->model() != nullptr) ? ui->tableView->model()->rowCount() : 0;
+    return true;
 }
 
 //The function is triggered when "Marked Message Count" is clicked in the filter's custom menu.
@@ -7628,7 +7635,8 @@ void MainWindow::findFilteredLines()
 //generates a dialog for displaying the marked messages count.
 void MainWindow::on_actionFiltered_Message_Count_triggered(){
 
-  findFilteredLines();
+  if(!findFilteredLines())
+      return;
 
   QDialog *dialog = new QDialog(this);
      dialog->setWindowTitle("Filtered Message Counts");
@@ -7876,7 +7884,8 @@ void MainWindow::filterUpdate()
 void MainWindow::on_tableView_customContextMenuRequested(QPoint pos)
 {
     const QModelIndex clickedIndex = ui->tableView->indexAt(pos);
-    if(clickedIndex.isValid() && ui->tableView->selectionModel())
+    if(clickedIndex.isValid() && ui->tableView->selectionModel() &&
+       !ui->tableView->selectionModel()->isRowSelected(clickedIndex.row(), clickedIndex.parent()))
     {
         ui->tableView->selectionModel()->setCurrentIndex(
             clickedIndex,
@@ -8770,7 +8779,6 @@ void MainWindow::searchTableRenewed()
     {
         ui->dockWidgetSearchIndex->setWindowTitle("Search Results");
     }
-    m_searchtableModel->modelChanged();
 }
 
 

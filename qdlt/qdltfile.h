@@ -211,6 +211,12 @@ public:
      */
     QByteArray getMsg(int index, QFile &reader);
 
+    //! Read up to maxBytes worth of consecutive messages starting at index, in one seek()+read(); reader must be thread-local, same as getMsg(index, QFile&).
+    QDltMsgBatch getMsgBatch(int index, QFile &reader, qint64 maxBytes) const;
+
+    //! Slice one message's raw bytes out of an already-fetched batch - no disk access.
+    static QByteArray sliceMsgFromBatch(const QDltMsgBatch &batch, int index);
+
     //! Service-oriented alias for loading serialized message bytes at a global index.
     QByteArray messageBytesAt(int index) const;
 

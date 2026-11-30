@@ -150,6 +150,8 @@ private:
     bool filterIsChanged;
     bool m_suppressPluginSelectionRefresh = false;
     bool m_suppressPluginAutoload = false;
+    QMap<QString, int> filterCountMap;
+    int totalMessages = 0;
 
     /* Status line items */
     QLabel *statusFilename;
@@ -273,6 +275,15 @@ private:
     //values to carry the logLevel and traceStatus : Edit All Log Levels
     int logLevel = 0;
     int traceStatus = 0;
+    bool markedRowCacheValid = false;
+    QVector<int> markedRowsInView;
+
+    bool isLiveLoggingActive() const;
+    bool manualMarkerUnionEnabled() const;
+    void updateManualMarkerUnionInFilter();
+    void clearManualMarkerUnionInFilter();
+    void invalidateMarkedRowCache();
+    void rebuildMarkedRowCache();
 
     /* functions called in constructor */
     void initState();
