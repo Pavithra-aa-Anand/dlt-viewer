@@ -1,4 +1,4 @@
-sss/**
+/**
  * @licence app begin@
  * Copyright (C) 2011-2012  BMW AG
  *
@@ -212,6 +212,7 @@ private:
 
     void startParallelFindAll(QRegularExpression searchTextRegExp);
     void reportProgress(int progress);
+    void publishPartialMatches(const std::vector<std::uint64_t> &matches);
     void onFindAllFinished();
     void appendFindAllMatchesChunk(const QList<unsigned long>& entries);
 

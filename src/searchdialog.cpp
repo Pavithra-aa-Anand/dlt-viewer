@@ -21,6 +21,7 @@
 #include "ui_searchdialog.h"
 #include "qdltoptmanager.h"
 #include "qdltfile.h"
+#include "qdltfileprojection.h"
 #include "tablemodel.h"
 #include "decodecacheservice.h"
 
@@ -32,6 +33,9 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QDateTime>
+#include <QThreadPool>
+#include <QThreadStorage>
+#include <QtConcurrent/QtConcurrent>
 
 #include <cstdint>
 #include <limits>
@@ -42,7 +46,7 @@
  * @brief Constructor for SearchDialog.
  * @param parent Parent widget.
  */
-SearchDialog::SearchDialog(QWidget *parent) :
+CSearchDialog::CSearchDialog(QWidget *parent) :
     QDialog(parent),
     ui(new Ui::SearchDialog)
 {
@@ -103,7 +107,7 @@ SearchDialog::SearchDialog(QWidget *parent) :
 /**
  * @brief Destructor for SearchDialog.
  */
-SearchDialog::~SearchDialog()
+CSearchDialog::~CSearchDialog()
 {
     // Wait for workers so lambdas cannot outlive this dialog or its UI state.
     if (m_findAllWatcher.isRunning())
@@ -120,63 +124,55 @@ SearchDialog::~SearchDialog()
 /**
  * @brief Selects and focuses the text in the line edit.
  */
-void SearchDialog::selectText(){ui->lineEditText->setFocus();ui->lineEditText->selectAll();}
+void CSearchDialog::selectText(){ui->lineEditSearch->setFocus();ui->lineEditSearch->selectAll();}
 /**
  * @brief Sets the header checkbox state.
  * @param header True to check, false to uncheck.
  */
-void SearchDialog::setHeader(bool header) { ui->checkBoxHeader->setCheckState(header?Qt::Checked:Qt::Unchecked);}
+void CSearchDialog::setHeader(bool header) { ui->checkBoxHeader->setCheckState(header?Qt::Checked:Qt::Unchecked);}
 /**
  * @brief Sets the payload checkbox state.
  * @param payload True to check, false to uncheck.
  */
-void SearchDialog::setPayload(bool payload) { ui->checkBoxPayload->setCheckState(payload?Qt::Checked:Qt::Unchecked);}
+void CSearchDialog::setPayload(bool payload) { ui->checkBoxPayload->setCheckState(payload?Qt::Checked:Qt::Unchecked);}
 /**
  * @brief Sets the case sensitive checkbox state.
  * @param caseSensitive True to check, false to uncheck.
  */
-void SearchDialog::setCaseSensitive(bool caseSensitive) { ui->checkBoxCaseSensitive->setCheckState(caseSensitive?Qt::Checked:Qt::Unchecked);}
+void CSearchDialog::setCaseSensitive(bool caseSensitive) { ui->checkBoxCaseSensitive->setCheckState(caseSensitive?Qt::Checked:Qt::Unchecked);}
 /**
  * @brief Sets the regular expression checkbox state.
  * @param regExp True to check, false to uncheck.
  */
-void SearchDialog::setRegExp(bool regExp) { ui->checkBoxRegExp->setCheckState(regExp?Qt::Checked:Qt::Unchecked);}
+void CSearchDialog::setRegExp(bool regExp) { ui->checkBoxRegExp->setCheckState(regExp?Qt::Checked:Qt::Unchecked);}
 /**
  * @brief Sets the nextClicked flag.
  * @param next True if next is clicked.
  */
-void SearchDialog::setNextClicked(bool next){nextClicked = next;}
+void CSearchDialog::setNextClicked(bool next){nextClicked = next;}
 /**
  * @brief Sets the match flag.
  * @param matched True if match is found.
  */
-void SearchDialog::setMatch(bool matched){match=matched;}
+void CSearchDialog::setMatch(bool matched){match=matched;}
 
 
 /**
  * @brief Sets the onceClicked flag.
  * @param clicked True if once is clicked.
  */
-void SearchDialog::setOnceClicked(bool clicked){onceClicked=clicked;}
+void CSearchDialog::setOnceClicked(bool clicked){onceClicked=clicked;}
 /**
  * @brief Appends a QLineEdit to the list.
  * @param lineEdit Pointer to QLineEdit.
  */
-void SearchDialog::appendLineEdit(QLineEdit *lineEdit){ lineEdits->append(lineEdit);}
+void CSearchDialog::appendLineEdit(QLineEdit *lineEdit){ lineEdits.append(lineEdit);}
 
 /**
  * @brief Gets the text from the line edit.
  * @return Text string.
  */
-QString SearchDialog::getText() { return ui->lineEditText->text(); }
-
-/**
- * @brief Aborts the current search operation.
- */
-void SearchDialog::abortSearch()
-{
-    isSearchCancelled = true;
-}
+QString CSearchDialog::getText() { return ui->lineEditSearch->text(); }
 
 void CSearchDialog::abortSearch()
 {
@@ -228,7 +224,7 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
     emit refreshedSearchIndex();
 
     // Use an implicitly shared projection so workers get a stable view without a UI-thread copy.
-    const SearchProjectionSnapshot projection(file);
+    const std::vector<int> projection = buildActiveFilteredProjection(file);
     const int total = projection.size();
 
     if (total <= 0)
@@ -286,7 +282,7 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
     const bool dltv2Support = filePtr->getDLTv2Support();
     QDltPluginManager* pluginPtr = pluginManager;
     CDecodeCacheService* decodeCache = m_decodeCacheService;
-    QThreadPool *findAllPool = &findAllThreadPool();
+    QThreadPool *findAllPool = QThreadPool::globalInstance();
 
     auto future = QtConcurrent::run([=]() -> std::vector<std::uint64_t> {
         if (!doDecode)
@@ -318,7 +314,7 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
                     if (dlg && dlg->isSearchCancelled.load(std::memory_order_relaxed))
                         break;
 
-                    const int msgIndex = projection.globalIndexAt(i);
+                    const int msgIndex = projection[i];
                     if (msgIndex < 0)
                         continue;
 
@@ -391,7 +387,7 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
                 if (dlg && dlg->isSearchCancelled.load(std::memory_order_relaxed))
                     return {std::numeric_limits<std::uint64_t>::max(), {}};
 
-                const int msgIndex = projection.globalIndexAt(row);
+                const int msgIndex = projection[row];
                 if (msgIndex < 0)
                     return {std::numeric_limits<std::uint64_t>::max(), {}};
 
@@ -540,7 +536,7 @@ bool CSearchDialog::getHeader()
  * @brief Returns the state of the payload checkbox.
  * @return True if checked, false otherwise.
  */
-bool SearchDialog::getPayload()
+bool CSearchDialog::getPayload()
 {
     return (ui->checkBoxPayload->checkState() == Qt::Checked);
 }
@@ -549,7 +545,7 @@ bool SearchDialog::getPayload()
  * @brief Returns the state of the regular expression checkbox.
  * @return True if checked, false otherwise.
  */
-bool SearchDialog::getRegExp()
+bool CSearchDialog::getRegExp()
 {
     return (ui->checkBoxRegExp->checkState() == Qt::Checked);
 }
@@ -558,29 +554,29 @@ bool SearchDialog::getRegExp()
  * @brief Returns the state of nextClicked flag.
  * @return True if next is clicked.
  */
-bool SearchDialog::getNextClicked(){return nextClicked;}
+bool CSearchDialog::getNextClicked(){return nextClicked;}
 /**
  * @brief Returns the state of onceClicked flag.
  * @return True if once is clicked.
  */
-bool SearchDialog::getOnceClicked(){return onceClicked;}
+bool CSearchDialog::getOnceClicked(){return onceClicked;}
 
 /**
  * @brief Gets the APID text.
  * @return APID string.
  */
-QString SearchDialog::getApIDText(){ return ui->apIdlineEdit->text();}
+QString CSearchDialog::getApIDText(){ return ui->apIdlineEdit->text();}
 /**
  * @brief Gets the CTID text.
  * @return CTID string.
  */
-QString SearchDialog::getCtIDText(){ return ui->ctIdlineEdit->text();}
+QString CSearchDialog::getCtIDText(){ return ui->ctIdlineEdit->text();}
 
 /**
  * @brief Gets the start timestamp text.
  * @return Start timestamp string.
  */
-QString SearchDialog::getTimeStampStart()
+QString CSearchDialog::getTimeStampStart()
 {
     //qDebug() << "content of start time" << ui->timeStartlineEdit->text()<< __LINE__;
     return ui->lineEditTimestampStart->text();
@@ -590,7 +586,7 @@ QString SearchDialog::getTimeStampStart()
  * @brief Gets the end timestamp text.
  * @return End timestamp string.
  */
-QString SearchDialog::getTimeStampEnd()
+QString CSearchDialog::getTimeStampEnd()
 {
     //qDebug() << "content of end time" << ui->timeEndlineEdit->text() << __LINE__;
     return ui->lineEditTimestampEnd->text();
@@ -600,7 +596,7 @@ QString SearchDialog::getTimeStampEnd()
  * @brief Returns the state of the case sensitive checkbox.
  * @return True if checked, false otherwise.
  */
-bool SearchDialog::getCaseSensitive()
+bool CSearchDialog::getCaseSensitive()
 {
     //qDebug() << "getCaseSensitive is" << ui->checkBoxCaseSensitive->checkState() << __LINE__;
     return (ui->checkBoxCaseSensitive->checkState() == Qt::Checked);
@@ -610,7 +606,7 @@ bool SearchDialog::getCaseSensitive()
  * @brief Returns the state of the search to index checkbox.
  * @return True if checked, false otherwise.
  */
-bool SearchDialog::searchtoIndex()
+bool CSearchDialog::searchtoIndex()
 {
     //qDebug() << "searchtoIndex is" << ui->checkBoxSearchIndex->checkState() << __LINE__;
     return (ui->checkBoxFindAll->checkState() == Qt::Checked);
@@ -621,7 +617,7 @@ bool SearchDialog::searchtoIndex()
  * @brief Returns whether search should start from the beginning.
  * @return True if starting from beginning.
  */
-bool SearchDialog::getSearchFromBeginning()
+bool CSearchDialog::getSearchFromBeginning()
 {
     return (ui->radioButtonPosBeginning->isChecked());
 }
@@ -630,7 +626,7 @@ bool SearchDialog::getSearchFromBeginning()
  * @brief Sets the start line for search.
  * @param start Line number to start search.
  */
-void SearchDialog::setStartLine(long int start)
+void CSearchDialog::setStartLine(long int start)
 {
   startLine=start;
 }
@@ -641,7 +637,7 @@ void SearchDialog::setStartLine(long int start)
  * @param lineEdit Pointer to QLineEdit.
  * @param result Search result code.
  */
-void SearchDialog::setSearchColour(QLineEdit *lineEdit,int result)
+void CSearchDialog::setSearchColour(QLineEdit *lineEdit,int result)
 {
     QPalette palette = lineEdit->palette();
     QColor text0 = QColor(255,255,255);
@@ -675,7 +671,7 @@ void SearchDialog::setSearchColour(QLineEdit *lineEdit,int result)
  * @brief Focuses the specified row in the table.
  * @param searchLine Row to focus.
  */
-void SearchDialog::focusRow(long int searchLine)
+void CSearchDialog::focusRow(long int searchLine)
 {
     CTableModel *model = qobject_cast<CTableModel *>(table->model());
     if(!model || !table)
@@ -716,7 +712,7 @@ void SearchDialog::focusRow(long int searchLine)
  * @brief Performs the search operation.
  * @return Search result code.
  */
-int SearchDialog::find()
+int CSearchDialog::find()
 {
     isSearchCancelled.store(false, std::memory_order_relaxed);
 
@@ -900,8 +896,10 @@ int SearchDialog::find()
  * @param searchBorder Border line for search.
  * @param searchTextRegExp Regular expression for search.
  */
-void SearchDialog::findMessages(long int searchLine, long int searchBorder, QRegularExpression &searchTextRegExp)
+void CSearchDialog::findMessages(long int searchLine, long int searchBorder, QRegularExpression &searchTextRegExp)
 {
+    const std::vector<int> projection = buildActiveFilteredProjection(file);
+    const int filteredSize = static_cast<int>(projection.size());
     QDltMsg msg;
     int ctr = 0;
     Qt::CaseSensitivity is_Case_Sensitive = Qt::CaseInsensitive;
@@ -986,7 +984,7 @@ void SearchDialog::findMessages(long int searchLine, long int searchBorder, QReg
             continue;
         }
 
-        const int globalIndex = projection.globalIndexAt(static_cast<int>(searchLine));
+        const int globalIndex = projection[static_cast<std::size_t>(searchLine)];
         if(globalIndex < 0)
         {
             continue;
@@ -1034,7 +1032,7 @@ void SearchDialog::findMessages(long int searchLine, long int searchBorder, QReg
  * @param searchLine Line number found.
  * @return True if single result found, false otherwise.
  */
-bool SearchDialog::foundLine(long int searchLine)
+bool CSearchDialog::foundLine(long int searchLine)
 {
     match = true;
 
@@ -1056,35 +1054,35 @@ bool SearchDialog::foundLine(long int searchLine)
 /**
  * @brief Slot for next button click event.
  */
-void SearchDialog::on_pushButtonNext_clicked() // connected to main window line 424
+void CSearchDialog::on_pushButtonNext_clicked() // connected to main window line 424
 {
     /* For every new search, start payLoad and EndpayLoad will be different and hence member variable storing previous found
      * value shoudl eb reset. */
     setNextClicked(true);
     int result = find();
-    for(int i=0; i<lineEdits->size();i++)
+    for(int i=0; i<lineEdits.size();i++)
     {
-       setSearchColour(lineEdits->at(i),result);
+       setSearchColour(lineEdits.at(i),result);
     }
 }
 
 /**
  * @brief Slot for previous button click event.
  */
-void SearchDialog::on_pushButtonPrevious_clicked()
+void CSearchDialog::on_pushButtonPrevious_clicked()
 {
     setNextClicked(false);
     int result = find();
-    for(int i=0; i<lineEdits->size();i++)
+    for(int i=0; i<lineEdits.size();i++)
     {
-       setSearchColour(lineEdits->at(i),result);
+       setSearchColour(lineEdits.at(i),result);
     }
 }
 
 /**
  * @brief Handles find next action.
  */
-void SearchDialog::findNextClicked()
+void CSearchDialog::findNextClicked()
 {
     setNextClicked(true);
 
@@ -1110,7 +1108,7 @@ void SearchDialog::findNextClicked()
 /**
  * @brief Handles find previous action.
  */
-void SearchDialog::findPreviousClicked()
+void CSearchDialog::findPreviousClicked()
 {
     setNextClicked(false);
 
@@ -1136,7 +1134,7 @@ void SearchDialog::findPreviousClicked()
  * @brief Slot for line edit text edited event.
  * @param newText The new text.
  */
-void SearchDialog::on_lineEditText_textEdited(QString newText)
+void CSearchDialog::on_lineEditSearch_textEdited(QString newText)
 {
         if (lineEdits.size() > 1)
         {
@@ -1155,7 +1153,7 @@ void SearchDialog::on_lineEditText_textEdited(QString newText)
  * @brief Handles text edited from toolbar.
  * @param newText The new text.
  */
-void SearchDialog::textEditedFromToolbar(QString newText)
+void CSearchDialog::textEditedFromToolbar(QString newText)
 {
         if (lineEdits.isEmpty())
             return;
@@ -1173,7 +1171,7 @@ void SearchDialog::textEditedFromToolbar(QString newText)
 /**
  * @brief Slot for color button click event.
  */
-void SearchDialog::on_pushButtonColor_clicked()
+void CSearchDialog::on_pushButtonColor_clicked()
 {
     QString color = QDltSettingsManager::getInstance()->value("other/searchResultColor", QString("#00AAFF")).toString();
     QColor oldColor(color);
@@ -1191,7 +1189,7 @@ void SearchDialog::on_pushButtonColor_clicked()
 /**
  * @brief Updates the color button icon.
  */
-void SearchDialog::updateColorbutton()
+void CSearchDialog::updateColorbutton()
 {
     QString color = QDltSettingsManager::getInstance()->value("other/searchResultColor", QString("#00AAFF")).toString();
     QColor lhlColor(color);
@@ -1206,7 +1204,7 @@ void SearchDialog::updateColorbutton()
  * @brief Adds a line to the search index.
  * @param searchLine Line number to add.
  */
-void SearchDialog::addToSearchIndex(long int searchLine)
+void CSearchDialog::addToSearchIndex(long int searchLine)
 {
     //qDebug() << "Add hit global index to search table" << globalIndex << __LINE__;
     if(globalIndex >= 0)
@@ -1217,7 +1215,7 @@ void SearchDialog::addToSearchIndex(long int searchLine)
  * @brief Registers the search table model.
  * @param model Pointer to SearchTableModel.
  */
-void SearchDialog::registerSearchTableModel(SearchTableModel *model)
+void CSearchDialog::registerSearchTableModel(CSearchTableModel *model)
 {
     m_searchtablemodel = model;    
 }
@@ -1226,7 +1224,7 @@ void SearchDialog::registerSearchTableModel(SearchTableModel *model)
 /**
  * @brief Loads search history from cache.
  */
-void SearchDialog::loadSearchHistory()
+void CSearchDialog::loadSearchHistory()
 {
     // getting text of the action button clicked to load search history.
     QAction *action = qobject_cast<QAction *>(sender());
@@ -1255,7 +1253,7 @@ void SearchDialog::loadSearchHistory()
 /**
  * @brief Caches the current search history.
  */
-void SearchDialog::cacheSearchHistory()
+void CSearchDialog::cacheSearchHistory()
 {
     // if it is a new search then add all the indexes of the search to a list(m_searchHistory).
     QString searchBoxText = getText();  
@@ -1266,7 +1264,7 @@ void SearchDialog::cacheSearchHistory()
 /**
  * @brief Clears the cached search history.
  */
-void SearchDialog::clearCacheHistory()
+void CSearchDialog::clearCacheHistory()
 {
     // obtaining the list of keys stored in cache
     cachedHistoryKey.clear();
@@ -1276,7 +1274,7 @@ void SearchDialog::clearCacheHistory()
  * @brief Saves the search history to persistent storage.
  * @param searchHistory List of search history entries.
  */
-void SearchDialog::saveSearchHistory(QStringList& searchHistory) {
+void CSearchDialog::saveSearchHistory(QStringList& searchHistory) {
     //To save the search history
     QSettings settings("MyApp", "SearchHistory");
     settings.beginWriteArray("history");
@@ -1292,7 +1290,7 @@ void SearchDialog::saveSearchHistory(QStringList& searchHistory) {
  * @brief Loads the search history list from persistent storage.
  * @param searchHistory List to populate with history entries.
  */
-void SearchDialog::loadSearchHistoryList(QStringList& searchHistory)
+void CSearchDialog::loadSearchHistoryList(QStringList& searchHistory)
 {
   //To retrive the search history once DLT Viewer restarts
     QSettings settings("MyApp", "SearchHistory");
@@ -1309,7 +1307,7 @@ void SearchDialog::loadSearchHistoryList(QStringList& searchHistory)
  * @brief Slot for header checkbox toggled event.
  * @param checked True if checked.
  */
-void SearchDialog::on_checkBoxHeader_toggled(bool checked)
+void CSearchDialog::on_checkBoxHeader_toggled(bool checked)
 {
    QDltSettingsManager::getInstance()->setValue("other/search/checkBoxHeader", checked);
 }
@@ -1319,7 +1317,7 @@ void SearchDialog::on_checkBoxHeader_toggled(bool checked)
  * @brief Slot for search index checkbox toggled event.
  * @param checked True if checked.
  */
-void SearchDialog::on_checkBoxSearchIndex_toggled(bool checked)
+void CSearchDialog::on_checkBoxSearchIndex_toggled(bool checked)
 {
     QDltSettingsManager::getInstance()->setValue("other/search/checkBoxSearchIndex", checked);
     setStartLine(-1);
@@ -1329,7 +1327,7 @@ void SearchDialog::on_checkBoxSearchIndex_toggled(bool checked)
  * @brief Slot for case sensitive checkbox toggled event.
  * @param checked True if checked.
  */
-void SearchDialog::on_checkBoxCaseSensitive_toggled(bool checked)
+void CSearchDialog::on_checkBoxCaseSensitive_toggled(bool checked)
 {
     QDltSettingsManager::getInstance()->setValue("other/search/checkBoxCasesensitive", checked);
 }
@@ -1338,7 +1336,7 @@ void SearchDialog::on_checkBoxCaseSensitive_toggled(bool checked)
  * @brief Slot for regular expression checkbox toggled event.
  * @param checked True if checked.
  */
-void SearchDialog::on_checkBoxRegExp_toggled(bool checked)
+void CSearchDialog::on_checkBoxRegExp_toggled(bool checked)
 {
     QDltSettingsManager::getInstance()->setValue("other/search/checkBoxRegEx", checked);
 }
@@ -1347,7 +1345,7 @@ void SearchDialog::on_checkBoxRegExp_toggled(bool checked)
 /**
  * @brief Starts the timer for search duration measurement.
  */
-void SearchDialog::starttime(void)
+void CSearchDialog::starttime(void)
 {
 long int temps;
 
@@ -1369,7 +1367,7 @@ long int temps;
 /**
  * @brief Stops the timer and logs the search duration.
  */
-void SearchDialog::stoptime(void)
+void CSearchDialog::stoptime(void)
 {
 long int temps;
 long int dtemps;
@@ -1391,13 +1389,13 @@ long int dtemps;
 }
 
 // Starts the millisecond timer for indexing duration measurement.
-void SearchDialog::startIndexingTimeMs(void)
+void CSearchDialog::startIndexingTimeMs(void)
 {
     indexingStartTimeMs = QDateTime::currentMSecsSinceEpoch();
 }
 
 // Stops the millisecond timer and logs the indexing duration.
-void SearchDialog::stopIndexingTimeMs(void)
+void CSearchDialog::stopIndexingTimeMs(void)
 {
     qint64 currentTimeMs = QDateTime::currentMSecsSinceEpoch();
     qint64 totalDurationMs = currentTimeMs - indexingStartTimeMs;
