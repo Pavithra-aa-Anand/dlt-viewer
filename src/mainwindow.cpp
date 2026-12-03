@@ -103,6 +103,12 @@ MainWindow::MainWindow(QWidget *parent) :
     dltIndexer = NULL;
     // updateIndex() runs on every update of a live connection. Only print its progress for command line conversions.
     qfile.setProgressOutputEnabled(QDltOptManager::getInstance()->isCommandlineMode());
+    liveIndexWorker = nullptr;
+    decodeManager = nullptr;
+    liveBatchPendingEvents = 0;
+    liveBatchPendingMatches = 0;
+    liveDisplayedRowCount = 0;
+    liveBatchEventQueued = false;
     settings = QDltSettingsManager::getInstance();
     ui->setupUi(this);
     ui->enableConfigFrame->setVisible(false);
@@ -2393,9 +2399,18 @@ void MainWindow::onSaveAsTriggered(QString fileName)
 }
 
 /* this one is called when clicking at the broom sign */
-void MainWindow::on_action_menuFile_Clear_triggered()
+bool MainWindow::on_action_menuFile_Clear_triggered()
 {
     //qDebug() << "MainWindow::on_action_menuFile_Clear_triggered()" << outputfile.fileName() << __FILE__ <<  __LINE__;
+    if(isImportRunning())
+    {
+        // the importer thread writes to outputfile; switching it now would corrupt the log
+        QMessageBox::warning(this, QString("DLT Viewer"),
+                             QString("An import is still running. Please wait until it has finished."));
+        return false;
+    }
+
+    resetLiveFilterGeneration();
     dltIndexer->stop(); // in case an indexer thread is running right now we need to stop it
 
     QString fn = DltFileUtils::createTempFile(DltFileUtils::getTempPath(QDltOptManager::getInstance()->issilentMode()), QDltOptManager::getInstance()->issilentMode());
@@ -2404,7 +2419,7 @@ void MainWindow::on_action_menuFile_Clear_triggered()
         /* Something went horribly wrong with file name creation
          * There's nothing we can do at this point */
         qDebug() << "Error creating new tmp file !" << __LINE__ << __FILE__;
-        return;
+        return false;
     }
 
     // reset / clear file indexes
@@ -2433,6 +2448,7 @@ void MainWindow::on_action_menuFile_Clear_triggered()
     }
 
     outputfile.setFileName(fn);
+    setActiveLog(QStringList(fn));
     totalBytesRcvd = 0; // reset receive counter too
     totalSyncFoundRcvd = 0; // reset sync counter too
     totalByteErrorsRcvd = 0; // reset receive byte error too
@@ -2457,6 +2473,7 @@ void MainWindow::on_action_menuFile_Clear_triggered()
                               QString("Cannot open log file \"%1\"\n%2")
                               .arg(fn)
                               .arg(outputfile.errorString()));
+        return false;
     }
 
     if(( true == outputfileIsTemporary ) && !settings->tempSaveOnClear && (false == outputfileIsFromCLI))
@@ -2473,7 +2490,7 @@ void MainWindow::on_action_menuFile_Clear_triggered()
     }
     outputfileIsTemporary = true;
     outputfileIsFromCLI = false;
-    return;
+    return true;
 }
 
 void MainWindow::populateEcusTree(EcuTree&& ecuTree)
@@ -2720,6 +2737,7 @@ void MainWindow::onIndexerRunFinished()
         drawTimer.start(drawInterval);
     }
     m_resumeDrawTimerAfterFilter = false;
+    liveDisplayedRowCount = qfile.sizeFilter();
 }
 
 void MainWindow::reloadLogFileFinishDefaultFilter()
@@ -2869,6 +2887,11 @@ void MainWindow::reloadLogFile(bool update, bool multithreaded)
     // A live refresh keeps the old filter active until finishFilter() swaps in the new one, but with
     // filters disabled the indexer runs modeNone and never emits finishFilter(), so drop it here.
     if(!liveFilterRefresh || dltIndexer->getMode() == DltFileIndexer::modeNone)
+    {
+        qfile.enableFilter(false);
+    }
+    qfile.enableFilter(false);
+    if(!liveFilterRefresh)
     {
         qfile.enableFilter(false);
     }
@@ -3986,32 +4009,7 @@ void MainWindow::on_configWidget_customContextMenuRequested(QPoint pos)
 void MainWindow::on_tabExplore_fileOpenRequested(const QString &path)
 {
     qDebug() << "on_tabExplore_fileOpenRequested" << path;
-    if (path.endsWith(".dlt", Qt::CaseInsensitive)) {
-        onOpenTriggered(QStringList() << path);
-    } else if (path.endsWith(".pcap", Qt::CaseInsensitive)) {
-        on_action_menuFile_Clear_triggered();
-        QDltImporter* importerThread = new QDltImporter(&outputfile, path);
-        importerThread->setPcapPorts(settings->importerPcapPorts);
-        connect(importerThread, &QDltImporter::progress, this, &MainWindow::progress);
-        connect(importerThread, &QDltImporter::resultReady, this, &MainWindow::handleImportResults);
-        connect(importerThread, &QDltImporter::finished, importerThread, &QObject::deleteLater);
-        statusProgressBar->show();
-        importerThread->setPriority(QThread::LowPriority);
-        importerThread->start();
-    } else if (path.endsWith(".mf4", Qt::CaseInsensitive)) {
-        on_action_menuFile_Clear_triggered();
-        QDltImporter* importerThread = new QDltImporter(&outputfile, path);
-        importerThread->setPcapPorts(settings->importerPcapPorts);
-        connect(importerThread, &QDltImporter::progress, this, &MainWindow::progress);
-        connect(importerThread, &QDltImporter::resultReady, this, &MainWindow::handleImportResults);
-        connect(importerThread, &QDltImporter::finished, importerThread, &QObject::deleteLater);
-        statusProgressBar->show();
-        importerThread->setPriority(QThread::LowPriority);
-        importerThread->start();
-    } else if (path.endsWith(".dlf", Qt::CaseInsensitive)) {
-        openDlfFile(path, true);
-        reloadLogFile();
-    }
+    openSupportedFile(path);
 }
 
 void MainWindow::on_tabExplore_fileAppendRequested(const QString& path) {
@@ -4038,15 +4036,23 @@ void MainWindow::on_tabExplore_filesOpenRequest(const QStringList& dltPaths) {
     outputfileIsTemporary = true;
 }
 
-void MainWindow::on_tabExplore_filesAppendRequest(const QStringList& mf4AndPcapPaths) {
-    QDltImporter* importerThread = new QDltImporter(&outputfile, mf4AndPcapPaths);
-    importerThread->setPcapPorts(settings->importerPcapPorts);
-    connect(importerThread, &QDltImporter::progress, this, &MainWindow::progress);
-    connect(importerThread, &QDltImporter::resultReady, this, &MainWindow::handleImportResults);
-    connect(importerThread, &QDltImporter::finished, importerThread, &QObject::deleteLater);
-    statusProgressBar->show();
-    importerThread->setPriority(QThread::LowPriority);
-    importerThread->start();
+void MainWindow::on_tabExplore_filesAppendRequest(const QStringList& paths) {
+    qDebug() << "on_tabExplore_filesAppendRequest" << paths;
+
+    QStringList importFilenames;
+    for (const auto &path : paths) {
+        if (path.endsWith(".dlt", Qt::CaseInsensitive)) {
+            appendDltFile(path);
+        } else if (path.endsWith(".pcap", Qt::CaseInsensitive) || path.endsWith(".mf4", Qt::CaseInsensitive)) {
+            importFilenames.append(path);
+        } else if (path.endsWith(".dlf", Qt::CaseInsensitive)) {
+            openDlfFile(path, false);
+        }
+    }
+
+    if (!importFilenames.isEmpty()) {
+        startImport(importFilenames, false);
+    }
 }
 
 void MainWindow::on_filterWidget_customContextMenuRequested(QPoint pos)
@@ -4951,10 +4957,30 @@ void MainWindow::read(EcuItem* ecuitem)
      //if(outputfile.isOpen()) //&& ( settings->loggingOnlyMode == 0 )  )
      //   {
             if(receivedMessagesStored && false == dltIndexer->isRunning())
+            if(false == dltIndexer->isRunning())
             {
                 updateIndex();
             }
      //   }
+     // If the indexer is idle, coalesce live UI refreshes so bursts of control
+     // responses or log packets do not block the socket read path.
+     if(!indexUpdateTimer.isActive())
+     {
+         indexUpdateTimer.start();
+     }
+}
+
+void MainWindow::processPendingUpdateIndex()
+{
+    if (dltIndexer->isRunning())
+    {
+        indexUpdateTimer.start();
+        return;
+    }
+
+    // Delegate to the async worker; it falls back to the synchronous updateIndex()
+    // itself when liveIndexWorker isn't available, so no unconditional call is needed here.
+    updateIndexLiveAsync();
 }
 
 
@@ -7885,6 +7911,7 @@ void MainWindow::on_tableView_customContextMenuRequested(QPoint pos)
     const QModelIndex clickedIndex = ui->tableView->indexAt(pos);
     if(clickedIndex.isValid() && ui->tableView->selectionModel() &&
        !ui->tableView->selectionModel()->isRowSelected(clickedIndex.row(), clickedIndex.parent()))
+    if(clickedIndex.isValid() && ui->tableView->selectionModel())
     {
         ui->tableView->selectionModel()->setCurrentIndex(
             clickedIndex,

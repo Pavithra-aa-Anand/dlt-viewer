@@ -500,7 +500,7 @@ public slots:
     void SplitTriggered(QString fileName);
     void onOpenTriggered(QStringList filenames);
     void onSaveAsTriggered(QString fileName);
-    void on_action_menuFile_Clear_triggered();
+    bool on_action_menuFile_Clear_triggered();
     void on_action_menuFile_Quit_triggered();
     void on_actionFindNext();
     void mark_unmark_lines();
