@@ -539,6 +539,7 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
                     silentMode
                 );
 
+        if(useIndexerThread)
     qDebug() << "### Create filter index";
     qDebug() << "Create filter index: Start";
 
@@ -570,6 +571,12 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
             if(dltFile)
                 dltFile->setCacheSinglePassBypass(false);
 
+            if(true == useIndexerThread)
+        // stop if requested
+        if(stopFlag)
+        {
+            if(dltFile)
+                dltFile->setCacheSinglePassBypass(false);
             if(useIndexerThread)
             {
                 QSharedPointer<QDltMsg> msgShared = QSharedPointer<QDltMsg>::create(msg);
@@ -605,6 +612,18 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
                 return false;
             }
         }
+    }
+
+    if(dltFile)
+        dltFile->setCacheSinglePassBypass(false);
+
+    emit(progress(100));
+    qDebug() << "CFI:" << 100 << "%";
+    // destroy threads
+    if(true == useIndexerThread)
+    {
+        indexerThread.requestStop();
+        indexerThread.wait();
     }
 
     if(dltFile)

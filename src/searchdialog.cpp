@@ -221,7 +221,10 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
 
     isSearchCancelled.store(false, std::memory_order_relaxed);
     m_findAllUiUpdateTimer.restart();
+<<<<<<< HEAD
 >>>>>>> c3049c7 (Revert "Phase 7: Add single-pass cache bypass, fast matcher, and parallel search")
+=======
+>>>>>>> d40b41f (Implement search performance improvements)
     m_findAllLastUiUpdateMs = 0;
     m_findAllAddedSinceLastUiUpdate = 0;
 
@@ -481,6 +484,24 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
             QMetaObject::invokeMethod(dlg, [dlg]() {
                 if (dlg) dlg->reportProgress(100);
 >>>>>>> 55d21ce (Phase 7: Add single-pass cache bypass, fast matcher, and parallel search)
+            }, Qt::QueuedConnection);
+        return matches;
+    });
+        closeSnapshotFiles(state);
+
+        return matches;
+    };
+
+    auto reduceFn = [dlg](int& matchCount, const QList<unsigned long>& matches) {
+        matchCount += matches.size();
+        if (dlg && !matches.isEmpty())
+        {
+            QMetaObject::invokeMethod(dlg, [dlg, matches]() {
+                if (dlg)
+                    dlg->appendFindAllMatchesChunk(matches);
+        if (dlg)
+            QMetaObject::invokeMethod(dlg, [dlg]() {
+                if (dlg) dlg->reportProgress(100);
             }, Qt::QueuedConnection);
         return matches;
     });

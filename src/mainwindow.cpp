@@ -110,7 +110,7 @@ MainWindow::MainWindow(QWidget *parent) :
     liveDisplayedRowCount = 0;
     liveBatchEventQueued = false;
 =======
->>>>>>> 55d21ce (Phase 7: Add single-pass cache bypass, fast matcher, and parallel search)
+>>>>>>> d40b41f (Implement search performance improvements)
     settings = QDltSettingsManager::getInstance();
     ui->setupUi(this);
     ui->enableConfigFrame->setVisible(false);
@@ -2414,7 +2414,7 @@ bool MainWindow::on_action_menuFile_Clear_triggered()
 
     resetLiveFilterGeneration();
 =======
->>>>>>> 55d21ce (Phase 7: Add single-pass cache bypass, fast matcher, and parallel search)
+>>>>>>> d40b41f (Implement search performance improvements)
     dltIndexer->stop(); // in case an indexer thread is running right now we need to stop it
 
     QString fn = DltFileUtils::createTempFile(DltFileUtils::getTempPath(QDltOptManager::getInstance()->issilentMode()), QDltOptManager::getInstance()->issilentMode());
@@ -2742,7 +2742,7 @@ void MainWindow::onIndexerRunFinished()
     m_resumeDrawTimerAfterFilter = false;
     liveDisplayedRowCount = qfile.sizeFilter();
 =======
->>>>>>> 55d21ce (Phase 7: Add single-pass cache bypass, fast matcher, and parallel search)
+>>>>>>> d40b41f (Implement search performance improvements)
 }
 
 void MainWindow::reloadLogFileFinishDefaultFilter()
@@ -2895,12 +2895,15 @@ void MainWindow::reloadLogFile(bool update, bool multithreaded)
     {
         qfile.enableFilter(false);
     }
-=======
+    qfile.enableFilter(false);
     if(!liveFilterRefresh)
     {
         qfile.enableFilter(false);
     }
+<<<<<<< HEAD
 >>>>>>> 55d21ce (Phase 7: Add single-pass cache bypass, fast matcher, and parallel search)
+=======
+>>>>>>> d40b41f (Implement search performance improvements)
 
     // lock table view
     //ui->tableView->lock();
@@ -4009,32 +4012,7 @@ void MainWindow::on_configWidget_customContextMenuRequested(QPoint pos)
 void MainWindow::on_tabExplore_fileOpenRequested(const QString &path)
 {
     qDebug() << "on_tabExplore_fileOpenRequested" << path;
-    if (path.endsWith(".dlt", Qt::CaseInsensitive)) {
-        onOpenTriggered(QStringList() << path);
-    } else if (path.endsWith(".pcap", Qt::CaseInsensitive)) {
-        on_action_menuFile_Clear_triggered();
-        QDltImporter* importerThread = new QDltImporter(&outputfile, path);
-        importerThread->setPcapPorts(settings->importerPcapPorts);
-        connect(importerThread, &QDltImporter::progress, this, &MainWindow::progress);
-        connect(importerThread, &QDltImporter::resultReady, this, &MainWindow::handleImportResults);
-        connect(importerThread, &QDltImporter::finished, importerThread, &QObject::deleteLater);
-        statusProgressBar->show();
-        importerThread->setPriority(QThread::LowPriority);
-        importerThread->start();
-    } else if (path.endsWith(".mf4", Qt::CaseInsensitive)) {
-        on_action_menuFile_Clear_triggered();
-        QDltImporter* importerThread = new QDltImporter(&outputfile, path);
-        importerThread->setPcapPorts(settings->importerPcapPorts);
-        connect(importerThread, &QDltImporter::progress, this, &MainWindow::progress);
-        connect(importerThread, &QDltImporter::resultReady, this, &MainWindow::handleImportResults);
-        connect(importerThread, &QDltImporter::finished, importerThread, &QObject::deleteLater);
-        statusProgressBar->show();
-        importerThread->setPriority(QThread::LowPriority);
-        importerThread->start();
-    } else if (path.endsWith(".dlf", Qt::CaseInsensitive)) {
-        openDlfFile(path, true);
-        reloadLogFile();
-    }
+    openSupportedFile(path);
 }
 
 void MainWindow::on_tabExplore_fileAppendRequested(const QString& path) {
@@ -4054,15 +4032,23 @@ void MainWindow::on_tabExplore_filesOpenRequest(const QStringList& dltPaths) {
     outputfileIsTemporary = true;
 }
 
-void MainWindow::on_tabExplore_filesAppendRequest(const QStringList& mf4AndPcapPaths) {
-    QDltImporter* importerThread = new QDltImporter(&outputfile, mf4AndPcapPaths);
-    importerThread->setPcapPorts(settings->importerPcapPorts);
-    connect(importerThread, &QDltImporter::progress, this, &MainWindow::progress);
-    connect(importerThread, &QDltImporter::resultReady, this, &MainWindow::handleImportResults);
-    connect(importerThread, &QDltImporter::finished, importerThread, &QObject::deleteLater);
-    statusProgressBar->show();
-    importerThread->setPriority(QThread::LowPriority);
-    importerThread->start();
+void MainWindow::on_tabExplore_filesAppendRequest(const QStringList& paths) {
+    qDebug() << "on_tabExplore_filesAppendRequest" << paths;
+
+    QStringList importFilenames;
+    for (const auto &path : paths) {
+        if (path.endsWith(".dlt", Qt::CaseInsensitive)) {
+            appendDltFile(path);
+        } else if (path.endsWith(".pcap", Qt::CaseInsensitive) || path.endsWith(".mf4", Qt::CaseInsensitive)) {
+            importFilenames.append(path);
+        } else if (path.endsWith(".dlf", Qt::CaseInsensitive)) {
+            openDlfFile(path, false);
+        }
+    }
+
+    if (!importFilenames.isEmpty()) {
+        startImport(importFilenames, false);
+    }
 }
 
 void MainWindow::on_filterWidget_customContextMenuRequested(QPoint pos)
@@ -4967,6 +4953,7 @@ void MainWindow::read(EcuItem* ecuitem)
      //if(outputfile.isOpen()) //&& ( settings->loggingOnlyMode == 0 )  )
      //   {
             if(receivedMessagesStored && false == dltIndexer->isRunning())
+            if(false == dltIndexer->isRunning())
             {
                 updateIndex();
             }
@@ -4991,7 +4978,7 @@ void MainWindow::processPendingUpdateIndex()
     // itself when liveIndexWorker isn't available, so no unconditional call is needed here.
     updateIndexLiveAsync();
 =======
->>>>>>> 55d21ce (Phase 7: Add single-pass cache bypass, fast matcher, and parallel search)
+>>>>>>> d40b41f (Implement search performance improvements)
 }
 
 
@@ -7923,6 +7910,7 @@ void MainWindow::on_tableView_customContextMenuRequested(QPoint pos)
     const QModelIndex clickedIndex = ui->tableView->indexAt(pos);
     if(clickedIndex.isValid() && ui->tableView->selectionModel() &&
        !ui->tableView->selectionModel()->isRowSelected(clickedIndex.row(), clickedIndex.parent()))
+    if(clickedIndex.isValid() && ui->tableView->selectionModel())
     {
         ui->tableView->selectionModel()->setCurrentIndex(
             clickedIndex,
