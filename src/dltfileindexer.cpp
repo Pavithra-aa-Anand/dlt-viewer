@@ -126,6 +126,12 @@ DltFileIndexer::~DltFileIndexer()
 
 bool DltFileIndexer::index(int num)
 {
+    if (!dltFile)
+    {
+        qWarning() << "DltFileIndexer::index called with null dltFile";
+        return false;
+    }
+
     // start performance counter
     //QTime time(0,0,0,0);
     // time.start();
@@ -427,6 +433,7 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
     QDltFilterList filterList;
     quint64 ix = 0;
     unsigned int iPercent = 0;
+    const qint64 totalSize = dltFile->size();
 
     // start performance counter
     //time.start();
@@ -471,6 +478,7 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
     {
         // loading filter index from filter is successful
         qDebug() << "Loaded filter index cache for files" << filenames;
+        computeMarkerCountsFromIndex(filterList, indexFilterList);
         // Calculate and log filter indexing time for cache loading
         qint64 currentTimeMs = QDateTime::currentMSecsSinceEpoch();
         qint64 totalDurationMs = currentTimeMs - filterIndexingStartTimeMs;
@@ -540,24 +548,6 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
                 );
 
         if(useIndexerThread)
-    qDebug() << "### Create filter index";
-    qDebug() << "Create filter index: Start";
-
-    /* init fileprogress */
-    unsigned int progressCounter = 1;
-    emit progress(0);
-
-    // Single-pass scan optimization: skip cache bookkeeping during full CFI traversal.
-    if(dltFile)
-        dltFile->setCacheSinglePassBypass(true);
-
-    // Start reading messages
-    for(ix=start;ix<end;ix++)
-    {
-        if(!dltFile->getMsgNoCache(ix, msg, msgBuffer))
-            continue; // Skip broken messages
-
-        if(true == useIndexerThread)
         {
             indexerThread.start(); // thread starts reading its queue
         }
@@ -580,13 +570,6 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
                 continue; // Skip broken messages
 
             if(true == useIndexerThread)
-        // stop if requested
-        if(stopFlag)
-        {
-            if(dltFile)
-                dltFile->setCacheSinglePassBypass(false);
-
-            if(useIndexerThread)
             {
                 QSharedPointer<QDltMsg> msgShared = QSharedPointer<QDltMsg>::create(msg);
                 indexerThread.enqueueMessage(msgShared, ix);
@@ -633,18 +616,6 @@ bool DltFileIndexer::indexFilter(QStringList filenames)
             indexerThread.requestStop();
             indexerThread.wait();
         }
-    }
-
-    if(dltFile)
-        dltFile->setCacheSinglePassBypass(false);
-
-    emit(progress(100));
-    qDebug() << "CFI:" << 100 << "%";
-    // destroy threads
-    if(true == useIndexerThread)
-    {
-        indexerThread.requestStop();
-        indexerThread.wait();
     }
 
     // update performance counter

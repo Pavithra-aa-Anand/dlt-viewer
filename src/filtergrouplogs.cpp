@@ -104,43 +104,6 @@ QStringList CFilterGroupLogs::extractEcuIds(const QString& dltFilePath) {
             QString ecuId = msg.getEcuid();
             if (!ecuId.isEmpty()) {
                 uniqueEcuIds.insert(ecuId);
-            if((row % 100) == 0 || row + 1 == totalRows)
-            {
-                progress->setValue(row + 1);
-                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-            }
-        }
-        m_extractedEcuIds = QStringList(uniqueEcuIds.begin(), uniqueEcuIds.end());
-        return m_extractedEcuIds;
-    }
-
-    QDltFile dltFile;
-    QSet<QString> uniqueEcuIds;
-    if (!dltFile.open(dltFilePath)) {
-        return QStringList();
-    }
-    if (!dltFile.createIndex()) {
-        dltFile.close();
-        return QStringList();
-    }
-    CDecodeCacheService localDecodeCacheService;
-    CDecodeCacheService *decodeService = decodeCacheService ? decodeCacheService : &localDecodeCacheService;
-    for (int i = 0; i < dltFile.size(); i++) {
-        QDltMsg msg;
-        const bool decodeEnabled = false;
-        const int triggeredByUser = 0;
-        const bool ok = decodeService->message(&dltFile,
-                                               pluginManager,
-                                               i,
-                                               decodeEnabled,
-                                               triggeredByUser,
-                                               msg,
-                                               true);
-
-        if (ok) {
-            QString ecuId = msg.getEcuid();
-            if (!ecuId.isEmpty()) {
-                uniqueEcuIds.insert(ecuId);
             }
         }
     }

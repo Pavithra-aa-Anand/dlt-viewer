@@ -65,12 +65,10 @@ QVariant CSearchTableModel::data(const QModelIndex &index, int role) const
         const int globalIndex = static_cast<int>(m_searchResultList.at(index.row()));
         const bool pluginsEnabled = QDltSettingsManager::getInstance()->value("startup/pluginsEnabled", true).toBool();
         const bool decodeEnabled = pluginsEnabled && needsDecodedMessage(index.column());
-        const int globalIndex = static_cast<int>(m_searchResultList.at(index.row()));
-        const bool decodeEnabled = QDltSettingsManager::getInstance()->value("startup/pluginsEnabled", true).toBool();
         const int triggeredByUser = !QDltOptManager::getInstance()->issilentMode();
 
         /* get the message with the selected item id */
-        if(!m_decodeCacheService->message(qfile,
+        if(!m_decodeCacheService || !m_decodeCacheService->message(qfile,
                                          pluginManager,
                                          globalIndex,
                                          decodeEnabled,
@@ -79,13 +77,6 @@ QVariant CSearchTableModel::data(const QModelIndex &index, int role) const
                                          true))
         {
             if(index.column() == FieldNames::Payload)
-        if(!getDecodedMsg(index.row(), messageIndex, msg))
-        {
-            if(index.column() == FieldNames::Index)
-            {
-                return QString("%1").arg((m_searchResultList.at(index.row())));
-            }
-            else if(index.column() == FieldNames::Payload)
             {
                 return QString("!!CORRUPTED MESSAGE!!");
             }
@@ -95,9 +86,6 @@ QVariant CSearchTableModel::data(const QModelIndex &index, int role) const
         QString visu_data;
         switch(index.column())
         {
-        case FieldNames::Index:
-            /* display index */
-            return QString("%L1").arg((m_searchResultList.at(index.row())));
         case FieldNames::Time:
             if( project->settings->automaticTimeSettings == 0 )
                return QString("%1.%2").arg(msg.getGmTimeWithOffsetString(project->settings->utcOffset,project->settings->dst)).arg(msg.getMicroseconds(),6,10,QLatin1Char('0'));
@@ -215,7 +203,6 @@ QVariant CSearchTableModel::data(const QModelIndex &index, int role) const
             }
 
         }
-        return buildDisplayValue(index.column(), messageIndex, msg);
     }
 
     if ( role == Qt::ForegroundRole )
@@ -224,7 +211,7 @@ QVariant CSearchTableModel::data(const QModelIndex &index, int role) const
         const bool decodeEnabled = QDltSettingsManager::getInstance()->value("startup/pluginsEnabled", true).toBool();
         const int triggeredByUser = !QDltOptManager::getInstance()->issilentMode();
 
-        if(m_decodeCacheService->message(qfile,
+        if(m_decodeCacheService && m_decodeCacheService->message(qfile,
                                         pluginManager,
                                         globalIndex,
                                         decodeEnabled,
@@ -252,7 +239,7 @@ QVariant CSearchTableModel::data(const QModelIndex &index, int role) const
         const bool decodeEnabled = QDltSettingsManager::getInstance()->value("startup/pluginsEnabled", true).toBool();
         const int triggeredByUser = !QDltOptManager::getInstance()->issilentMode();
 
-        if(m_decodeCacheService->message(qfile,
+        if(m_decodeCacheService && m_decodeCacheService->message(qfile,
                                         pluginManager,
                                         globalIndex,
                                         decodeEnabled,

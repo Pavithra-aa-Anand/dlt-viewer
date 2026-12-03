@@ -141,7 +141,7 @@ private:
     int m_findAllAddedSinceLastUiUpdate{0};
 
     long int startLine;
-    long searchseconds;
+    qint64 searchseconds{0};
     qint64 indexingStartTimeMs;
     bool nextClicked;
     bool match;
@@ -217,6 +217,10 @@ private:
     void appendFindAllMatchesChunk(const QList<unsigned long>& entries);
 
     int find();
+    void starttime();
+    void stoptime();
+    void startIndexingTimeMs();
+    void stopIndexingTimeMs();
 
     /**
      * @brief Checks if search should start from beginning.
@@ -290,6 +294,8 @@ private:
 private slots:
     //! React to search text edits in the dialog.
     void on_lineEditSearch_textEdited(QString newText);
+    void on_pushButtonNext_clicked();
+    void on_pushButtonPrevious_clicked();
     //! Open color picker for match highlight color.
     void on_buttonHighlightColor_clicked();
     //! Toggle asynchronous find-all mode.

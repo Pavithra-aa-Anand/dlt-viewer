@@ -28,19 +28,30 @@
 #include <dltmessagematcher.h>
 
 #include <QApplication>
+#include <QColorDialog>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QDateTime>
 #include <QThreadPool>
-#include <QThreadStorage>
 #include <QtConcurrent/QtConcurrent>
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <utility>
+
+namespace {
+
+QThreadPool &findAllThreadPool()
+{
+    static QThreadPool threadPool;
+    return threadPool;
+}
+
+}
 
 /**
  * @brief Constructor for SearchDialog.
@@ -202,10 +213,9 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
 {
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     Q_UNUSED(searchTextRegExp);
-    // Parallel Find-All is only enabled for Qt6+.
     return;
 #else
-    if (!file)
+    if (!file || !m_searchtablemodel)
         return;
 
     if (m_findAllWatcher.isRunning())
@@ -219,14 +229,11 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
     m_findAllUiUpdateTimer.restart();
     m_findAllLastUiUpdateMs = 0;
     m_findAllAddedSinceLastUiUpdate = 0;
-
     m_searchtablemodel->clear_SearchResults();
     emit refreshedSearchIndex();
 
-    // Use an implicitly shared projection so workers get a stable view without a UI-thread copy.
-    const std::vector<int> projection = buildActiveFilteredProjection(file);
-    const int total = projection.size();
-
+    const auto projection = std::make_shared<const std::vector<int>>(buildActiveFilteredProjection(file));
+    const int total = static_cast<int>(projection->size());
     if (total <= 0)
     {
         emit searchProgressChanged(false);
@@ -235,21 +242,14 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
 
     const bool msgIdEnabled = QDltSettingsManager::getInstance()->value("startup/showMsgId", true).toBool();
     const QString msgIdFormat = QDltSettingsManager::getInstance()->value("startup/msgIdFormat", "0x%x").toString();
-    const bool pluginsEnabled = QDltSettingsManager::getInstance()->value("startup/pluginsEnabled", true).toBool();
-
-    // Optimization: only decode when payload search is enabled.
     const bool payloadEnabled = getPayload();
-    const bool doDecode = pluginsEnabled && payloadEnabled;
-
     const bool headerEnabled = getHeader();
     const bool caseSensitive = getCaseSensitive();
     const bool useRegExp = getRegExp();
     const QString searchText = getText();
-
     const QString apid = stApid;
     const QString ctid = stCtid;
-
-    const bool timestampRangeEnabled = (ui->radioTimestamp->isChecked() && is_TimeStampSearchSelected);
+    const bool timestampRangeEnabled = ui->radioTimestamp->isChecked() && is_TimeStampSearchSelected;
     const double tsStart = dTimeStampStart;
     const double tsStop = dTimeStampStop;
     const bool timeRangeEnabled = ui->radioTime->isChecked();
@@ -274,186 +274,72 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
         return matcher;
     };
 
-    // QDltFile I/O is guarded by mutexQDlt; setMsg/toStringX work on local copies —
-    // parallel workers are safe when plugin decode is not needed.
-    // Fall back to single-thread when doDecode=true (plugins are not thread-safe).
     const QPointer<CSearchDialog> dlg(this);
-    QDltFile* filePtr = file;
+    QDltFile *filePtr = file;
     const bool dltv2Support = filePtr->getDLTv2Support();
-    QDltPluginManager* pluginPtr = pluginManager;
-    CDecodeCacheService* decodeCache = m_decodeCacheService;
-    QThreadPool *findAllPool = QThreadPool::globalInstance();
-
+    QThreadPool *pool = &findAllThreadPool();
     auto future = QtConcurrent::run([=]() -> std::vector<std::uint64_t> {
-        if (!doDecode)
-        {
-            // Parallel path: each worker does its own file read + parse + match.
-            const int workerCount = findAllPool->maxThreadCount();
-            const int maxChunkSize = 20000;
-            const int chunkCount = qMax(1, qMax(qMin(total, workerCount * 8),
-                                                 (total + maxChunkSize - 1) / maxChunkSize));
-            const int chunkSize  = qMax(1, (total + chunkCount - 1) / chunkCount);
-
-            QVector<SearchWorkChunk> chunks;
-            chunks.reserve(chunkCount);
-            for (int b = 0; b < total; b += chunkSize)
-                chunks.push_back({b, qMin(b + chunkSize, total)});
-
-            std::atomic<int> completedChunks{0};
-            const int nChunks = chunks.size();
-
-            auto mapChunk = [=, &completedChunks](const SearchWorkChunk &chunk) -> std::vector<std::uint64_t> {
-                QFile workerReader;
-                QDltMsg msg;
-                DltMessageMatcher matcher = createMatcher();
-                std::vector<std::uint64_t> localMatches;
-                localMatches.reserve(qMax(1, (chunk.end - chunk.begin) / 16));
-
-                for (int i = chunk.begin; i < chunk.end; ++i)
-                {
-                    if (dlg && dlg->isSearchCancelled.load(std::memory_order_relaxed))
-                        break;
-
-                    const int msgIndex = projection[i];
-                    if (msgIndex < 0)
-                        continue;
-
-                    const QByteArray messageBytes = filePtr->getMsg(msgIndex, workerReader);
-                    if (messageBytes.isEmpty())
-                        continue;
-                    if (!msg.setMsg(messageBytes, true, dltv2Support)
-                        && (dltv2Support || !msg.setMsg(messageBytes, true, true)))
-                        continue;
-                    msg.setIndex(msgIndex);
-
-                    if (matcher.match(msg, searchPattern))
-                        localMatches.push_back(static_cast<std::uint64_t>(msgIndex));
-                }
-
-                const int done = completedChunks.fetch_add(1, std::memory_order_relaxed) + 1;
-                const int progress = done * 99 / nChunks;
-                if (dlg)
-                {
-                    QMetaObject::invokeMethod(dlg, [dlg, progress]() {
-                        if (dlg) dlg->reportProgress(progress);
-                    }, Qt::QueuedConnection);
-                    // Show matches as each chunk completes, instead of waiting for the whole search to finish.
-                    if (!localMatches.empty())
-                    {
-                        QMetaObject::invokeMethod(dlg, [dlg, batch = localMatches]() {
-                            if (dlg) dlg->publishPartialMatches(batch);
-                        }, Qt::QueuedConnection);
-                    }
-                }
-
-                return localMatches;
-            };
-
-            auto reduceMatches = [](std::vector<std::uint64_t> &result,
-                                    const std::vector<std::uint64_t> &chunk) {
-                result.insert(result.end(), chunk.begin(), chunk.end());
-            };
-
-            auto matches = QtConcurrent::blockingMappedReduced<std::vector<std::uint64_t>>(
-                findAllPool, chunks, mapChunk, reduceMatches,
-                QtConcurrent::OrderedReduce | QtConcurrent::SequentialReduce);
-
-            if (dlg)
-                QMetaObject::invokeMethod(dlg, [dlg]() {
-                    if (dlg) dlg->reportProgress(100);
-                }, Qt::QueuedConnection);
-            return matches;
-        }
-
-        // File loading and parsing are parallel; shared decoder plugins remain serialized.
-        std::vector<std::uint64_t> matches;
-        matches.reserve(qMax(1, total / 16));
-        const int workerCount = findAllPool->maxThreadCount();
+        const int workerCount = qMax(1, pool->maxThreadCount());
         const int maxChunkSize = 20000;
         const int chunkCount = qMax(1, qMax(qMin(total, workerCount * 8),
                                              (total + maxChunkSize - 1) / maxChunkSize));
         const int chunkSize = qMax(1, (total + chunkCount - 1) / chunkCount);
-        QThreadStorage<QFile*> workerReaders;
 
+        QVector<QPair<int, int>> chunks;
+        chunks.reserve(chunkCount);
         for (int begin = 0; begin < total; begin += chunkSize)
-        {
-            const int end = qMin(begin + chunkSize, total);
-            QVector<int> rows;
-            rows.reserve(end - begin);
-            for (int row = begin; row < end; ++row)
-                rows.push_back(row);
+            chunks.push_back(qMakePair(begin, qMin(begin + chunkSize, total)));
 
-            auto loadMessage = [=, &workerReaders](int row) -> LoadedSearchMessage {
-                if (dlg && dlg->isSearchCancelled.load(std::memory_order_relaxed))
-                    return {std::numeric_limits<std::uint64_t>::max(), {}};
-
-                const int msgIndex = projection[row];
-                if (msgIndex < 0)
-                    return {std::numeric_limits<std::uint64_t>::max(), {}};
-
-                QFile *workerReader = workerReaders.localData();
-                if (!workerReader)
-                {
-                    workerReader = new QFile;
-                    workerReaders.setLocalData(workerReader);
-                }
-
-                const QByteArray messageBytes = filePtr->getMsg(msgIndex, *workerReader);
-                if (messageBytes.isEmpty())
-                    return {std::numeric_limits<std::uint64_t>::max(), {}};
-
-                QDltMsg message;
-                if (!message.setMsg(messageBytes, true, dltv2Support)
-                    && (dltv2Support || !message.setMsg(messageBytes, true, true)))
-                    return {std::numeric_limits<std::uint64_t>::max(), {}};
-                message.setIndex(msgIndex);
-                return {static_cast<std::uint64_t>(msgIndex), std::move(message)};
-            };
-
-            auto appendLoaded = [](std::vector<LoadedSearchMessage> &result,
-                                   const LoadedSearchMessage &loaded) {
-                if (loaded.index != std::numeric_limits<std::uint64_t>::max())
-                    result.push_back(loaded);
-            };
-
-            const auto loadedMessages = QtConcurrent::blockingMappedReduced<std::vector<LoadedSearchMessage>>(
-                findAllPool, rows, loadMessage, appendLoaded,
-                QtConcurrent::OrderedReduce | QtConcurrent::SequentialReduce);
-
+        std::atomic<int> completedChunks{0};
+        const int nChunks = chunks.size();
+        auto mapChunk = [=, &completedChunks](const QPair<int, int> &chunk) {
+            QFile workerReader;
+            QDltMsg message;
             DltMessageMatcher matcher = createMatcher();
-            const std::size_t matchesBeforeChunk = matches.size();
-            for (const LoadedSearchMessage &loaded : loadedMessages)
+            std::vector<std::uint64_t> localMatches;
+            localMatches.reserve(qMax(1, (chunk.second - chunk.first) / 16));
+
+            for (int row = chunk.first; row < chunk.second; ++row)
             {
                 if (dlg && dlg->isSearchCancelled.load(std::memory_order_relaxed))
                     break;
 
-                QDltMsg message = loaded.message;
-                decodeCache->decode(pluginPtr, dlg ? dlg->fSilentMode : 0, message);
+                const int globalIndex = projection->at(static_cast<std::size_t>(row));
+                const QByteArray messageBytes = filePtr->getMsg(globalIndex, workerReader);
+                if (messageBytes.isEmpty())
+                    continue;
+                if (!message.setMsg(messageBytes, true, dltv2Support)
+                    && (dltv2Support || !message.setMsg(messageBytes, true, true)))
+                    continue;
+                message.setIndex(globalIndex);
                 if (matcher.match(message, searchPattern))
-                    matches.push_back(loaded.index);
+                    localMatches.push_back(static_cast<std::uint64_t>(globalIndex));
             }
 
+            const int done = completedChunks.fetch_add(1, std::memory_order_relaxed) + 1;
+            const int progress = done * 99 / nChunks;
             if (dlg)
             {
-                const int progress = qMin(99, static_cast<int>(static_cast<qint64>(end) * 99 / total));
                 QMetaObject::invokeMethod(dlg, [dlg, progress]() {
                     if (dlg) dlg->reportProgress(progress);
                 }, Qt::QueuedConnection);
-                // Show matches as each chunk completes, instead of waiting for the whole search to finish.
-                if (matches.size() > matchesBeforeChunk)
+                if (!localMatches.empty())
                 {
-                    std::vector<std::uint64_t> newMatches(matches.begin() + matchesBeforeChunk, matches.end());
-                    QMetaObject::invokeMethod(dlg, [dlg, newMatches]() {
-                        if (dlg) dlg->publishPartialMatches(newMatches);
+                    QMetaObject::invokeMethod(dlg, [dlg, matches = localMatches]() {
+                        if (dlg) dlg->publishPartialMatches(matches);
                     }, Qt::QueuedConnection);
                 }
             }
+            return localMatches;
+        };
 
-            if (dlg && dlg->isSearchCancelled.load(std::memory_order_relaxed))
-                break;
-        }
-
-        nextChunkFuture.waitForFinished();
+        auto reduceMatches = [](std::vector<std::uint64_t> &result,
+                                const std::vector<std::uint64_t> &chunk) {
+            result.insert(result.end(), chunk.begin(), chunk.end());
+        };
+        auto matches = QtConcurrent::blockingMappedReduced<std::vector<std::uint64_t>>(
+            pool, chunks, mapChunk, reduceMatches,
+            QtConcurrent::OrderedReduce | QtConcurrent::SequentialReduce);
 
         if (dlg)
             QMetaObject::invokeMethod(dlg, [dlg]() {
@@ -461,29 +347,9 @@ void CSearchDialog::startParallelFindAll(QRegularExpression searchTextRegExp)
             }, Qt::QueuedConnection);
         return matches;
     });
-        closeSnapshotFiles(state);
-
-        return matches;
-    };
-
-    auto reduceFn = [dlg](int& matchCount, const QList<unsigned long>& matches) {
-        matchCount += matches.size();
-        if (dlg && !matches.isEmpty())
-        {
-            QMetaObject::invokeMethod(dlg, [dlg, matches]() {
-                if (dlg)
-                    dlg->appendFindAllMatchesChunk(matches);
-        if (dlg)
-            QMetaObject::invokeMethod(dlg, [dlg]() {
-                if (dlg) dlg->reportProgress(100);
-            }, Qt::QueuedConnection);
-        return matches;
-    });
-
     m_findAllWatcher.setFuture(future);
 #endif
 }
-
 void CSearchDialog::onFindAllFinished()
 {
     const bool cancelled = m_findAllWatcher.isCanceled() || isSearchCancelled.load(std::memory_order_relaxed);
@@ -559,18 +425,18 @@ bool CSearchDialog::getNextClicked(){return nextClicked;}
  * @brief Returns the state of onceClicked flag.
  * @return True if once is clicked.
  */
-bool CSearchDialog::getOnceClicked(){return onceClicked;}
+bool CSearchDialog::getClicked(){return onceClicked;}
 
 /**
  * @brief Gets the APID text.
  * @return APID string.
  */
-QString CSearchDialog::getApIDText(){ return ui->apIdlineEdit->text();}
+QString CSearchDialog::getApIDText(){ return ui->lineEditApld->text();}
 /**
  * @brief Gets the CTID text.
  * @return CTID string.
  */
-QString CSearchDialog::getCtIDText(){ return ui->ctIdlineEdit->text();}
+QString CSearchDialog::getCtIDText(){ return ui->lineEditCtid->text();}
 
 /**
  * @brief Gets the start timestamp text.
@@ -629,6 +495,32 @@ bool CSearchDialog::getSearchFromBeginning()
 void CSearchDialog::setStartLine(long int start)
 {
   startLine=start;
+}
+
+void CSearchDialog::invalidateDecodeCache()
+{
+    if (m_searchtablemodel)
+    {
+        m_searchtablemodel->invalidateDecodeCache();
+        return;
+    }
+
+    if (m_decodeCacheService && file)
+        m_decodeCacheService->clearForFile(file);
+}
+
+void CSearchDialog::setTimeRange(const QDateTime &min, const QDateTime &max)
+{
+    const QSignalBlocker startBlocker(ui->dateTimeStart);
+    const QSignalBlocker endBlocker(ui->dateTimeEnd);
+    ui->dateTimeStart->setDateTime(min);
+    ui->dateTimeEnd->setDateTime(max);
+    m_timeRangeResetNeeded = false;
+}
+
+bool CSearchDialog::needTimeRangeReset() const
+{
+    return m_timeRangeResetNeeded;
 }
 
 
@@ -853,19 +745,22 @@ int CSearchDialog::find()
 
     if (searchtoIndex() == true)
     {
-        // Find-All uses QtConcurrent on Qt6 and the existing single-threaded loop on Qt5.
     #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        // Run Find All on a worker thread so the UI stays responsive.
-        startParallelFindAll(searchTextRegExpression);
-        return 1;
-    #else
+        const bool pluginDecodeEnabled =
+            QDltSettingsManager::getInstance()->value("startup/pluginsEnabled", true).toBool()
+            && getPayload();
+        if (!pluginDecodeEnabled)
+        {
+            startParallelFindAll(searchTextRegExpression);
+            return 1;
+        }
+    #endif
         findMessages(startLine, searchBorder, searchTextRegExpression);
         emit refreshedSearchIndex();
         cacheSearchHistory();
         match = (m_searchtablemodel && m_searchtablemodel->get_SearchResultListSize() > 0);
         emit searchProgressChanged(false);
         return match ? 1 : 0;
-    #endif
     }
 
     findMessages(startLine,searchBorder,searchTextRegExpression);
@@ -1032,7 +927,7 @@ void CSearchDialog::findMessages(long int searchLine, long int searchBorder, QRe
  * @param searchLine Line number found.
  * @return True if single result found, false otherwise.
  */
-bool CSearchDialog::foundLine(long int searchLine)
+bool CSearchDialog::foundLine(long int searchLine, int globalIndex)
 {
     match = true;
 
@@ -1171,7 +1066,7 @@ void CSearchDialog::textEditedFromToolbar(QString newText)
 /**
  * @brief Slot for color button click event.
  */
-void CSearchDialog::on_pushButtonColor_clicked()
+void CSearchDialog::on_buttonHighlightColor_clicked()
 {
     QString color = QDltSettingsManager::getInstance()->value("other/searchResultColor", QString("#00AAFF")).toString();
     QColor oldColor(color);
@@ -1204,7 +1099,7 @@ void CSearchDialog::updateColorbutton()
  * @brief Adds a line to the search index.
  * @param searchLine Line number to add.
  */
-void CSearchDialog::addToSearchIndex(long int searchLine)
+void CSearchDialog::addToSearchIndex(int globalIndex)
 {
     //qDebug() << "Add hit global index to search table" << globalIndex << __LINE__;
     if(globalIndex >= 0)
@@ -1317,7 +1212,7 @@ void CSearchDialog::on_checkBoxHeader_toggled(bool checked)
  * @brief Slot for search index checkbox toggled event.
  * @param checked True if checked.
  */
-void CSearchDialog::on_checkBoxSearchIndex_toggled(bool checked)
+void CSearchDialog::on_checkBoxFindAll_toggled(bool checked)
 {
     QDltSettingsManager::getInstance()->setValue("other/search/checkBoxSearchIndex", checked);
     setStartLine(-1);
@@ -1347,21 +1242,7 @@ void CSearchDialog::on_checkBoxRegExp_toggled(bool checked)
  */
 void CSearchDialog::starttime(void)
 {
-long int temps;
-
-#if defined(_MSC_VER)
-   SYSTEMTIME systemtime;
-   GetSystemTime(&systemtime);
-   time_t timestamp_sec;
-   time(&timestamp_sec);
-   temps = (time_t)timestamp_sec;
-#else
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    temps = (time_t)tv.tv_sec;
-#endif
-    searchseconds = temps;
-
+    searchseconds = QDateTime::currentSecsSinceEpoch();
 }
 
 /**
@@ -1369,22 +1250,7 @@ long int temps;
  */
 void CSearchDialog::stoptime(void)
 {
-long int temps;
-long int dtemps;
-
-#if defined(_MSC_VER)
-   SYSTEMTIME systemtime;
-   GetSystemTime(&systemtime);
-   time_t timestamp_sec;
-   time(&timestamp_sec);
-   temps = (time_t)timestamp_sec;
-#else
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    temps = (time_t)tv.tv_sec;
-#endif
-
-    dtemps = temps - searchseconds;
+    const qint64 dtemps = QDateTime::currentSecsSinceEpoch() - searchseconds;
     qDebug() << "Time for search [s]" << dtemps;
 }
 
