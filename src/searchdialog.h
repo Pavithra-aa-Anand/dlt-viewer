@@ -233,6 +233,7 @@ private:
 
     //! Execute single-step find next/previous operation.
     int find();
+    bool validateSearchTermOrFilter();
 
     /**
      * @brief Checks if search should start from beginning.
@@ -324,6 +325,7 @@ private slots:
     void on_checkBoxRegExp_toggled(bool checked);
 
 public slots:
+    void accept() override;
     /**
      * @brief Slot for text edited from toolbar.
      * @param newText New text.

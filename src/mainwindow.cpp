@@ -3105,6 +3105,9 @@ void MainWindow::on_action_menuFile_Quit_triggered()
 
 void MainWindow::on_actionFindNext()
 {
+    if (searchInput->input()->text().isEmpty())
+        return;
+
     searchInput->updateHistory();
 
     QString title = "Search Results";
